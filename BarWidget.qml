@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -20,8 +21,8 @@ BarWidget {
   readonly property bool working: service ? service.actionBusy === true : false
   readonly property bool needsAttention: state === "error" || state === "unavailable" || state === "unauthenticated"
   readonly property color glyphColor: needsAttention
-    ? (bar ? bar.urgent : Color.urgent)
-    : (state === "unlocked" ? Color.accent : (bar ? bar.barForeground : Color.foreground))
+    ? (bar ? bar.urgent : Commons.Color.urgent)
+    : (state === "unlocked" ? Commons.Color.accent : (bar ? bar.barForeground : Commons.Color.foreground))
 
   function injectPanel() {
     var target = panelLoader.item

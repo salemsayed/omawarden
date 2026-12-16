@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Native Omarchy unlock surface. The password exists in QML only while this
@@ -21,14 +22,14 @@ Item {
     String(Qt.resolvedUrl("omawarden-agent.py")).replace("file://", ""))
   readonly property bool screenUnlocked: screenLock && screenLock.unlocked === true
 
-  readonly property color background: Color.menu.background
-  readonly property color foreground: Color.menu.text
-  readonly property color accent: Color.accent
-  readonly property color urgent: Color.urgent
+  readonly property color background: Commons.Color.menu.background
+  readonly property color foreground: Commons.Color.menu.text
+  readonly property color accent: Commons.Color.accent
+  readonly property color urgent: Commons.Color.urgent
   readonly property color dim: Util.alpha(foreground, 0.62)
-  readonly property color scrim: Color.menu.scrim
+  readonly property color scrim: Commons.Color.menu.scrim
   readonly property var borderSpec: Border.surfaceSpec(
-    "menu", "border", Color.menu.border, Math.max(1, Style.space(2)))
+    "menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(2)))
   readonly property string fontFamily: Style.font.menuFamily
   readonly property int cardWidth: Math.min(
     Style.space(390), panel.width - Style.gapsOut * 2)

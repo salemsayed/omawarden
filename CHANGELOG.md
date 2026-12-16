@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2 - 2026-12-16
+
+- Use Omarchy’s palette explicitly so colors resolve correctly on Qt 6.12.
+
 ## 1.2.1 - 2026-11-23
 
 Copying is three times faster. Measured on the same 911-item test vault and
