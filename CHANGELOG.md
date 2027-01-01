@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.3 - 2027-01-01
+
+- A vault with damaged fields loads again. The Bitwarden CLI logs an error line
+  for each field it can't decrypt; past 128 KiB of those lines, OmaWarden threw
+  away the good list beside them and said "Couldn't load the vault". It no
+  longer reads the log at all. Reported by @Kamachif05 (#4).
+
 ## 1.2.2 - 2026-12-16
 
 - Use Omarchy’s palette explicitly so colors resolve correctly on Qt 6.12.

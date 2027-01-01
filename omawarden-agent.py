@@ -47,7 +47,6 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_MASTER_PASSWORD_BYTES = 16 * 1024
 MAX_VAULT_LIST_STDOUT_BYTES = 64 * 1024 * 1024
 MAX_CLI_STDOUT_BYTES = 1024 * 1024
-MAX_CLI_STDERR_BYTES = 128 * 1024
 CLI_EXIT_GRACE_SECONDS = 30.0
 MAX_ITEM_ID_CHARS = 128
 SAFE_URL_SCHEMES = {"http", "https"}
@@ -647,23 +646,25 @@ def _complete_response(output: bytearray) -> Any:
 def _run_cli_response(
     argv: list[str], *, env: dict[str, str], timeout: float, stdout_limit: int = MAX_CLI_STDOUT_BYTES,
 ) -> Any:
+    # The answer comes on stdout alone. The CLI logs a line to stderr for every
+    # field it can't decrypt, so a damaged vault writes hundreds of KiB there
+    # beside a good list; it is never read, and can neither fill a pipe nor fail
+    # the request.
     process = subprocess.Popen(
         argv,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         env=env,
         start_new_session=True,
     )
-    if process.stdout is None or process.stderr is None:
+    if process.stdout is None:
         _terminate_process(process)
         raise CliOverflow("Couldn't capture Bitwarden output")
-    limits = {"stdout": stdout_limit, "stderr": MAX_CLI_STDERR_BYTES}
-    streams = {"stdout": process.stdout, "stderr": process.stderr}
-    buffers = {"stdout": bytearray(), "stderr": bytearray()}
+    stdout = process.stdout
+    output = bytearray()
     selector = selectors.DefaultSelector()
-    for name, stream in streams.items():
-        selector.register(stream, selectors.EVENT_READ, name)
+    selector.register(stdout, selectors.EVENT_READ)
     deadline = time.monotonic() + max(0.05, float(timeout))
     response: Any = None
     answered = False
@@ -673,37 +674,29 @@ def _run_cli_response(
             if remaining <= 0:
                 _terminate_process(process)
                 raise subprocess.TimeoutExpired(argv, timeout)
-            for key, _ in selector.select(min(0.1, remaining)):
-                name = str(key.data)
-                remaining_bytes = limits[name] - len(buffers[name])
-                try:
-                    chunk = os.read(key.fd, min(64 * 1024, remaining_bytes + 1))
-                except OSError:
-                    chunk = b""
-                if not chunk:
-                    try:
-                        selector.unregister(key.fileobj)
-                    except (KeyError, ValueError):
-                        pass
-                    continue
-                if len(chunk) > remaining_bytes:
-                    _terminate_process(process)
-                    raise CliOverflow("Bitwarden output exceeded OmaWarden's safety limit")
-                buffers[name].extend(chunk)
-                if name == "stdout":
-                    response = _complete_response(buffers["stdout"])
-                    answered = response is not None
-                    if answered:
-                        break
+            if not selector.select(min(0.1, remaining)):
+                continue
+            remaining_bytes = stdout_limit - len(output)
+            try:
+                chunk = os.read(stdout.fileno(), min(64 * 1024, remaining_bytes + 1))
+            except OSError:
+                chunk = b""
+            if not chunk:
+                selector.unregister(stdout)
+                continue
+            if len(chunk) > remaining_bytes:
+                _terminate_process(process)
+                raise CliOverflow("Bitwarden output exceeded OmaWarden's safety limit")
+            output.extend(chunk)
+            response = _complete_response(output)
+            answered = response is not None
     finally:
         selector.close()
-        for stream in streams.values():
-            try:
-                stream.close()
-            except OSError:
-                pass
-        buffers["stdout"].clear()
-        buffers["stderr"].clear()
+        try:
+            stdout.close()
+        except OSError:
+            pass
+        output.clear()
     if answered:
         _reap_in_background(process)
         return response

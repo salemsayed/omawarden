@@ -58,10 +58,10 @@ vault only after the unlock password and its FIFO have been cleared, and sync
 replaces it. An index or sync that finishes after a lock, sign-out or profile
 change is discarded. The metadata stays in memory for the life of the session
 and is wiped on lock, sign-out, profile change, privacy change and exit. It is
-never written to disk. The raw `bw list items` stdout and stderr streams are
-drained concurrently under fixed byte ceilings; exceeding either ceiling
-terminates the whole CLI process group before JSON projection and returns a
-generic error to the panel rather than CLI output.
+never written to disk. The raw `bw list items` stdout is read under a fixed
+byte ceiling; exceeding it terminates the whole CLI process group before JSON
+projection and returns a generic error to the panel rather than CLI output.
+The CLI's stderr goes to `/dev/null` and is never read.
 
 ### Recently used
 

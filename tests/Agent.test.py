@@ -69,12 +69,13 @@ if command == "status":
     }
     reply({"object": "template", "template": template}, json.dumps(template) + "\n")
 elif command == "list":
-    overflow_stream = os.environ.get("FAKE_BW_OVERSIZE_LIST_STREAM")
-    if overflow_stream:
-        stream = sys.stdout.buffer if overflow_stream == "stdout" else sys.stderr.buffer
+    if os.environ.get("FAKE_BW_OVERSIZE_LIST"):
         while True:
-            stream.write(b"DO_NOT_LEAK_OVERSIZED_VAULT_OUTPUT" * 1024)
-            stream.flush()
+            sys.stdout.buffer.write(b"DO_NOT_LEAK_OVERSIZED_VAULT_OUTPUT" * 1024)
+            sys.stdout.buffer.flush()
+    for _ in range(int(os.environ.get("FAKE_BW_LIST_ERRORS", "0"))):
+        sys.stderr.write("ERROR bitwarden_crypto::traits::decryptable: error=The encrypted string is malformed and cannot be decrypted\n")
+    sys.stderr.flush()
     items = [{
         "id": "item-1", "name": "Example", "favorite": True, "type": 1,
         "login": {
@@ -210,18 +211,23 @@ class AgentTests(unittest.TestCase):
 
     def test_oversized_vault_list_output_is_capped_and_its_process_is_terminated(self) -> None:
         self.agent.session = "session"
-        for stream in ("stdout", "stderr"):
-            with self.subTest(stream=stream), \
-                 mock.patch.object(AGENT, "MAX_VAULT_LIST_STDOUT_BYTES", 4096), \
-                 mock.patch.object(AGENT, "MAX_CLI_STDERR_BYTES", 4096), \
-                 mock.patch.dict(os.environ, {"FAKE_BW_OVERSIZE_LIST_STREAM": stream}):
-                with self.assertRaisesRegex(AGENT.PublicError, "Couldn't load the vault") as caught:
-                    self.agent.search("")
-                self.assertNotIn("DO_NOT_LEAK_OVERSIZED_VAULT_OUTPUT", str(caught.exception))
-                self.assertFalse(self.agent._index_ready)
-                pid = int(self.bw_pid.read_text(encoding="utf-8"))
-                with self.assertRaises(ProcessLookupError):
-                    os.kill(pid, 0)
+        with mock.patch.object(AGENT, "MAX_VAULT_LIST_STDOUT_BYTES", 4096), \
+             mock.patch.dict(os.environ, {"FAKE_BW_OVERSIZE_LIST": "1"}):
+            with self.assertRaisesRegex(AGENT.PublicError, "Couldn't load the vault") as caught:
+                self.agent.search("")
+            self.assertNotIn("DO_NOT_LEAK_OVERSIZED_VAULT_OUTPUT", str(caught.exception))
+            self.assertFalse(self.agent._index_ready)
+            pid = int(self.bw_pid.read_text(encoding="utf-8"))
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_vault_loads_when_the_cli_logs_many_undecryptable_fields(self) -> None:
+        # 7,000 lines are about 750 KB, as seen on a real 702-item vault (#4).
+        self.agent.session = "session"
+        with mock.patch.dict(os.environ, {"FAKE_BW_LIST_ERRORS": "7000"}):
+            response = self.agent.search("example")
+        self.assertTrue(self.agent._index_ready)
+        self.assertEqual(response["items"][0]["id"], "item-1")
 
     def test_timed_out_vault_list_is_terminated_without_retaining_an_index(self) -> None:
         self.agent.session = "session"
