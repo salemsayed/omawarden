@@ -845,6 +845,55 @@ class AgentTests(unittest.TestCase):
             with self.assertRaises(ProcessLookupError):
                 os.kill(second_pid, 0)
 
+    def test_lock_during_a_copy_cancels_it_before_anything_reaches_the_clipboard(self) -> None:
+        self.agent.session = "session"
+        self.agent.search("")
+        self.bw_pid.unlink()
+        failures: list[str] = []
+
+        def copy() -> None:
+            try:
+                self.agent.copy("item-1", "password")
+            except AGENT.PublicError as exc:
+                failures.append(str(exc))
+
+        with mock.patch.dict(os.environ, {"FAKE_BW_DELAY_GET": "1"}):
+            copying = threading.Thread(target=copy)
+            copying.start()
+            deadline = time.monotonic() + 5
+            while not (self.bw_pid.exists() and self.bw_pid.read_text() and self.wl_copy_pid.exists()
+                       and self.wl_copy_pid.read_text()) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            pids = [int(path.read_text(encoding="utf-8")) for path in (self.bw_pid, self.wl_copy_pid)]
+            self.agent._drop_session()
+            for pid in pids:
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+            copying.join(5)
+        self.assertEqual(failures, ["The vault is locked"])
+        self.assertEqual((self.agent.clipboards, self.agent._copying), (set(), []))
+        self.assertFalse(self.clipboard.exists())
+
+    def test_a_value_ready_as_the_vault_locks_is_never_handed_to_the_clipboard(self) -> None:
+        self.agent.session = "session"
+        self.agent.search("")
+        check = self.agent._require_generation
+        calls: list[int] = []
+
+        def lock_then_check(generation: int) -> None:
+            calls.append(generation)
+            if len(calls) == 2:
+                self.agent._drop_session()
+            check(generation)
+
+        with mock.patch.object(self.agent, "_require_generation", lock_then_check), \
+             mock.patch.object(AGENT.os, "splice") as splice, \
+             self.assertRaisesRegex(AGENT.PublicError, "The vault is locked"):
+            self.agent.copy("item-1", "password")
+        splice.assert_not_called()
+        self.assertEqual((self.agent.clipboards, self.agent._copying), (set(), []))
+        self.assertFalse(self.clipboard.exists())
+
     def test_unlock_failure_never_strands_a_fifo_writer_or_password_buffer(self) -> None:
         password = bytearray(b"correct horse battery staple")
         before = {thread.ident for thread in threading.enumerate()}

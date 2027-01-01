@@ -725,6 +725,9 @@ class Agent:
         self.last_request = time.monotonic()
         self.clipboards: set[subprocess.Popen[bytes]] = set()
         self._clipboard_lock = threading.Lock()
+        # The `bw get` and filter of a copy still under way. Started, and
+        # cancelled by a lock, only while `_state` is held.
+        self._copying: list[subprocess.Popen[bytes]] = []
         self._status_cache: dict[str, Any] | None = None
         self._status_cached_at = 0.0
         self._status_profile: tuple[Any, ...] | None = None
@@ -821,9 +824,14 @@ class Agent:
 
     def _drop_session(self, *, forget_recents: bool = False) -> int:
         with self._state:
-            self._stop_clipboards()
             self.session = ""
             self._generation += 1
+            # The clipboard owner goes first: with its input still open it has
+            # offered nothing yet, so a cancelled copy leaves nothing behind.
+            self._stop_clipboards()
+            copying, self._copying = self._copying, []
+            for process in copying:
+                _terminate_process(process)
             self._clear_index()
             self._clear_status_cache()
             if forget_recents:
@@ -1203,15 +1211,11 @@ class Agent:
             with self._state:
                 self._require_unlocked()
                 generation = self._generation
-                session = self.session
-            clipboard = self._copy_to_clipboard(item_id, item_type, field, session, wl_copy)
+            clipboard = self._copy_to_clipboard(item_id, item_type, field, generation, wl_copy)
             with self._state:
                 if generation != self._generation:
-                    _terminate_process(clipboard)
                     raise PublicError("The vault is locked")
                 if clipboard.poll() is None:
-                    with self._clipboard_lock:
-                        self.clipboards.add(clipboard)
                     timer = threading.Timer(self.config.clipboard_timeout_sec, self._expire_clipboard, args=(clipboard,))
                     timer.daemon = True
                     timer.start()
@@ -1228,72 +1232,97 @@ class Agent:
         return {"ok": True, "message": f"{label} copied", "field": field}
 
     def _copy_to_clipboard(
-        self, item_id: str, item_type: Any, field: str, session: str, wl_copy: str,
+        self, item_id: str, item_type: Any, field: str, generation: int, wl_copy: str,
     ) -> subprocess.Popen[bytes]:
+        """bw get | filter | wl-copy, where the last pipe stays shut until the
+        value is complete and the vault is known to be unlocked still.
+
+        A lock ends whatever part of this is running, and the value is handed on
+        under the same mutex the lock takes, so none reaches the clipboard after
+        a lock began. `os.splice` moves it between the two pipes inside the
+        kernel: it never enters this process.
+        """
         # A Wayland seat has one current clipboard. Retiring the old owner first
         # also bounds process/timer growth during repeated copy shortcuts.
         self._stop_clipboards()
         bw_process: subprocess.Popen[bytes] | None = None
         filter_process: subprocess.Popen[bytes] | None = None
         clipboard: subprocess.Popen[bytes] | None = None
+        copied = False
         try:
             bw_arguments = [field, item_id] if item_type == LOGIN_ITEM_TYPE else ["item", item_id]
-            bw_process = subprocess.Popen(
-                self.config.bw_argv() + ["get"] + bw_arguments + ["--response", "--nointeraction"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                env=self.config.environment(session),
-                start_new_session=True,
-            )
-            if bw_process.stdout is None:
-                raise PublicError("Bitwarden couldn't open the secure copy pipe")
-            filter_process = subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve()), "extract-copy-field", field],
-                stdin=bw_process.stdout,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            bw_process.stdout.close()
-            if filter_process.stdout is None:
+            with self._state:
+                self._require_generation(generation)
+                bw_process = subprocess.Popen(
+                    self.config.bw_argv() + ["get"] + bw_arguments + ["--response", "--nointeraction"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    env=self.config.environment(self.session),
+                    start_new_session=True,
+                )
+                self._copying.append(bw_process)
+                filter_process = subprocess.Popen(
+                    [sys.executable, str(Path(__file__).resolve()), "extract-copy-field", field],
+                    stdin=bw_process.stdout,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                self._copying.append(filter_process)
+                clipboard = subprocess.Popen(
+                    [wl_copy, "--foreground", "--sensitive", "--trim-newline"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                with self._clipboard_lock:
+                    self.clipboards.add(clipboard)
+            if bw_process.stdout is None or filter_process.stdout is None or clipboard.stdin is None:
                 raise PublicError("OmaWarden couldn't open the copy pipe")
-            clipboard = subprocess.Popen(
-                [wl_copy, "--foreground", "--sensitive", "--trim-newline"],
-                stdin=filter_process.stdout,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            filter_process.stdout.close()
+            bw_process.stdout.close()
             try:
                 filter_code = filter_process.wait(timeout=COPY_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired as exc:
-                _terminate_process(clipboard)
-                _terminate_process(filter_process)
-                _terminate_process(bw_process)
                 raise PublicError("Bitwarden took too long to copy that value") from exc
-            if filter_code != 0:
-                _terminate_process(clipboard)
-                _terminate_process(bw_process)
-                label = "code" if field in {"totp", "cardCode"} else field
-                raise PublicError(f"Couldn't copy the {label}")
+            with self._state:
+                self._require_generation(generation)
+                if filter_code != 0:
+                    label = "code" if field in {"totp", "cardCode"} else field
+                    raise PublicError(f"Couldn't copy the {label}")
+                if clipboard.poll() not in {None, 0}:
+                    raise PublicError("The secure clipboard couldn't be opened")
+                while os.splice(filter_process.stdout.fileno(), clipboard.stdin.fileno(), 64 * 1024):
+                    pass
+                clipboard.stdin.close()
+                copied = True
             _reap_in_background(bw_process)
-            clipboard_status = clipboard.poll()
-            if clipboard_status not in {None, 0}:
-                raise PublicError("The secure clipboard couldn't be opened")
+            return clipboard
         except OSError as exc:
-            if clipboard is not None:
-                _terminate_process(clipboard)
-            if filter_process is not None:
-                _terminate_process(filter_process)
-            if bw_process is not None:
-                _terminate_process(bw_process)
             raise PublicError("The secure copy process couldn't start") from exc
-
-        if clipboard is None:
-            raise PublicError("The secure clipboard couldn't be opened")
-        return clipboard
+        finally:
+            if not copied and clipboard is not None:
+                # Before its input closes, or it would offer what it has so far.
+                self._expire_clipboard(clipboard)
+            for process in (filter_process, bw_process):
+                if process is None:
+                    continue
+                if not copied:
+                    _terminate_process(process)
+                with self._state:
+                    if process in self._copying:
+                        self._copying.remove(process)
+            for stream in (
+                bw_process.stdout if bw_process else None,
+                filter_process.stdout if filter_process else None,
+                clipboard.stdin if clipboard else None,
+            ):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
     def configure_server(self, url: str) -> dict[str, Any]:
         state = self.status().get("status")
@@ -1327,6 +1356,10 @@ class Agent:
 
     def _require_unlocked(self) -> None:
         if not self.session:
+            raise PublicError("The vault is locked")
+
+    def _require_generation(self, generation: int) -> None:
+        if generation != self._generation or not self.session:
             raise PublicError("The vault is locked")
 
     def _expire_clipboard(self, process: subprocess.Popen[bytes]) -> None:

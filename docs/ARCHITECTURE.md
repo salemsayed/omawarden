@@ -77,7 +77,7 @@ at a time; searches, cached status and recents never wait for them. A session
 is only set while the CLI lock is held, and every CLI result is applied only if
 no lock, sign-out or profile change happened meanwhile, so a sync that finishes
 after a lock cannot bring its index back. Lock wipes the session, index and
-clipboard at once, before waiting for the CLI. Every CLI command runs with
+clipboard and ends a running copy at once, before waiting for the CLI. Every CLI command runs with
 `--response`, and the agent takes the reply as soon as its JSON is complete:
 the CLI keeps its process alive for one to two seconds after answering while
 internal caches expire, so the finished process is reaped in the background

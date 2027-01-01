@@ -101,9 +101,13 @@ same time.
 command) is piped through a short-lived filter process into
 `wl-copy --sensitive`. The filter reads the CLI's `--response` JSON, emits only
 the requested value, closes the copy pipe and exits as soon as that JSON is
-complete, so the copy finishes without waiting for the CLI to exit. The value
-and the full card object never enter QML, IPC responses or the long-lived
-agent. The clipboard
+complete, so the copy finishes without waiting for the CLI to exit. `wl-copy`
+gets its input only then, and only if no lock, sign-out or profile change
+happened since the copy was asked for; the check and the hand-over hold the
+same mutex a lock takes. The bytes go from pipe to pipe inside the kernel
+(`splice`), so the value and the full card object never enter QML, IPC
+responses or the long-lived agent. A lock ends a copy still under way, its
+waiting `wl-copy` first, so nothing of it is offered. The clipboard
 owner is terminated at the configured deadline, on the next copy, on lock and
 on sign-out. `--paste-once` is not used because Omarchy's clipboard-history
 watcher would consume the single paste while checking the sensitivity flag.

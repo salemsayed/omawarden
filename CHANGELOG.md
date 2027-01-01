@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.4 - 2027-01-01
+
+- Locking cancels a copy that is still under way. Before, a password or card
+  field asked for just before the lock could reach the clipboard for a moment
+  after it. The value is now handed to the clipboard only once it is complete
+  and the vault is known to be unlocked still, and a lock ends the running
+  Bitwarden command, the filter and the waiting clipboard at once. The value
+  still never enters the helper. Found in the Omarchy marketplace's review.
+
 ## 1.2.3 - 2027-01-01
 
 - A vault with damaged fields loads again. The Bitwarden CLI logs an error line
