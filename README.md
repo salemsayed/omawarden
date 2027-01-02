@@ -188,8 +188,8 @@ and `screenLockState`. There is no `copy` over IPC, on purpose.
 - Unlocking only starts while Omarchy reports the screen as unlocked, read
   from its compositor lock check every 500 ms. With **Lock when the screen
   locks** on, a locked, unknown or failed check also locks the vault and
-  blocks copies; a screen lock during an unlock or sync locks the vault as
-  soon as that finishes. OmaWarden never touches the shell's private lock
+  blocks copies. A copy still under way is cancelled at that check; a screen
+  lock during an unlock locks the vault as soon as the unlock finishes. OmaWarden never touches the shell's private lock
   or authentication objects.
 
 [SECURITY.md](SECURITY.md) has the threat model and how to report a

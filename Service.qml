@@ -83,6 +83,8 @@ Item {
   property string _searchTransport: ""
   property string _actionTransport: ""
   property bool _screenLockPending: false
+  // The running action was already told to stop by this screen lock.
+  property bool _lockDelivered: false
   property bool _syncAfterUnlock: false
   property bool _unlockAfterStatus: false
   property bool nativeUnlockPending: false
@@ -187,6 +189,7 @@ Item {
         || (lockOnScreenLock && (action === "copy" || action === "open-url")
           && (!screenLock.unlocked || _screenLockPending))) return false
     _pendingAction = action
+    _lockDelivered = false
     _actionInput = requestObject(action, extra || {})
     lastError = ""
     actionStatus = action === "unlock" ? "Waiting for your master password…"
@@ -303,7 +306,22 @@ Item {
     // Latch the event across busy requests and a subsequent screen unlock.
     // A native unlock can still finish after its prompt has been hidden.
     if (!actionBusy && !nativeUnlockPending) runAction("lock")
+    else if (actionBusy && _pendingAction !== "unlock" && _pendingAction !== "lock") lockRunningAction()
     screenLockRetry.restart()
+  }
+
+  function lockRunningAction() {
+    // A copy must not outlive the screen lock: waiting for its answer would let
+    // it reach the clipboard first. The vault locks beside it, which cancels
+    // it. The ordinary lock still follows, as confirmation, once it has ended.
+    if (_lockDelivered || screenLockProcess.running) return
+    screenLockProcess.running = true
+  }
+
+  function applyScreenLock(raw) {
+    if (!Model.parseResponse(raw).ok) return // screenLockRetry asks again
+    _lockDelivered = true
+    vaultStatus = "locked"
   }
   function copy(item, field) {
     if (!item || !item.id) return
@@ -348,6 +366,8 @@ Item {
     lastError = ""
     actionMessageTimer.stop()
     actionStatus = "Opening Bitwarden…"
+    _pendingAction = "open-desktop"
+    _lockDelivered = false
     actionBusy = true
     desktopProcess.running = true
   }
@@ -562,6 +582,18 @@ Item {
     id: actionSocketDeadline
     interval: 120000
     onTriggered: root.actionSocketLost()
+  }
+
+  Process {
+    id: screenLockProcess
+    command: ["python3", root.helperPath, "request", "--timeout", "90"]
+    stdinEnabled: true
+    onStarted: write(root.requestObject("lock") + "\n")
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyScreenLock(text)
+    }
+    stderr: StdioCollector { waitForEnd: true }
   }
 
   Process {

@@ -35,12 +35,12 @@ function service() {
   const c = {
     screenLock: { unlocked: true }, lockOnScreenLock: true,
     vaultStatus: "unlocked", nativeUnlockPending: false, actionBusy: false,
-    _screenLockPending: false, _syncAfterUnlock: false, _pendingAction: "",
+    _screenLockPending: false, _syncAfterUnlock: false, _pendingAction: "", _lockDelivered: false,
     _unlockAfterStatus: false, _searchCancelled: false, _searchQueued: false,
     _queuedQuery: "", items: [{ id: "fixture" }], activeQuery: "", helperPath: "fake",
     _actionInput: "", actionStatus: "", lastError: "", statusText: "", lastCopyField: "",
     syncOnUnlock: true, unlockPrompt: "pinentry", nativeUnlockMessage: "prompt",
-    actionProcess: { running: false }, searchProcess: { running: false },
+    actionProcess: { running: false }, screenLockProcess: { running: false }, searchProcess: { running: false },
     agentSocket: "", _actionTransport: "", actionSocket: { connected: false }, actionSocketDeadline: timer(),
     screenLockRetry: timer(), actionMessageTimer: timer(), refreshTimer: timer(),
     requestObject: (action, extra) => JSON.stringify({ action, ...extra }),
@@ -51,7 +51,7 @@ function service() {
   Object.defineProperty(c, "unlocked", { get: () => c.vaultStatus === "unlocked" })
   c.root = c
   vm.createContext(c)
-  vm.runInContext(methods("Service.qml", ["runAction", "runActionViaHelper", "handleScreenLock", "discardSearch", "applyAction", "nativeUnlockComplete", "nativeUnlockCancelled", "beginUnlock", "sync"]), c)
+  vm.runInContext(methods("Service.qml", ["runAction", "runActionViaHelper", "handleScreenLock", "lockRunningAction", "applyScreenLock", "discardSearch", "applyAction", "nativeUnlockComplete", "nativeUnlockCancelled", "beginUnlock", "sync"]), c)
   c.flush = () => { while (callbacks.length) callbacks.shift()() }
   return c
 }
@@ -66,6 +66,28 @@ test("screen lock latches through a busy sync and a later desktop unlock", () =>
   c.handleScreenLock()
   assert.equal(JSON.parse(c._actionInput).action, "lock")
   assert.equal(c._screenLockPending, true, "not cleared until lock succeeds")
+  c.applyAction(JSON.stringify({ ok: true, status: "locked" }))
+  assert.equal(c._screenLockPending, false)
+})
+
+test("screen lock reaches the vault beside a running copy, once, and is confirmed after it", () => {
+  const c = service()
+  c.runAction("copy", { id: "fixture", field: "password" })
+  c.screenLock.unlocked = false; c.handleScreenLock()
+  assert.equal(c.screenLockProcess.running, true, "does not wait for the copy")
+  assert.equal(c._pendingAction, "copy")
+  c.screenLockProcess.running = false
+  c.applyScreenLock(JSON.stringify({ ok: false, error: "fixture failure" }))
+  c.handleScreenLock()
+  assert.equal(c.screenLockProcess.running, true, "a failed lock is asked for again")
+  c.screenLockProcess.running = false
+  c.applyScreenLock(JSON.stringify({ ok: true, status: "locked" }))
+  assert.equal(c.unlocked, false)
+  c.handleScreenLock()
+  assert.equal(c.screenLockProcess.running, false)
+  c.applyAction(JSON.stringify({ ok: false, error: "The vault is locked" }))
+  c.actionBusy = false; c.handleScreenLock()
+  assert.equal(c._pendingAction, "lock")
   c.applyAction(JSON.stringify({ ok: true, status: "locked" }))
   assert.equal(c._screenLockPending, false)
 })

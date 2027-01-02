@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.5 - 2027-01-02
+
+- A screen lock reaches the vault at once, also while a copy, sync or opened
+  site is still under way. Before, the panel waited for that to finish, so a
+  password asked for just before the lock could still reach the clipboard.
+  Found in the Omarchy marketplace's review.
+
 ## 1.2.4 - 2027-01-01
 
 - Locking cancels a copy that is still under way. Before, a password or card

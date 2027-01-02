@@ -25,6 +25,14 @@ if action == "unlock":
     state.write_text("unlocked")
 elif action == "lock":
     state.write_text("locked")
+elif action == "copy":
+    for _ in range(80):
+        time.sleep(0.05)
+        if state.read_text() == "locked":
+            print(json.dumps({"ok": False, "error": "The vault is locked"}))
+            sys.exit(1)
+    with open(os.environ["TEST_AGENT_LOG"], "a") as log:
+        log.write("clipboard\n")
 print(json.dumps({"ok": True, "status": state.read_text(), "statusText": state.read_text(),
                   "message": "fixture", "dependencies": {"bw": True, "wlCopy": True, "pinentry": True}}))
 '''
@@ -45,6 +53,7 @@ ShellRoot {
     }
     function refresh(): void { vault.refresh() }
     function unlock(): void { vault.unlock() }
+    function copy(): void { vault.copy({ id: "fixture" }, "password") }
   }
 }
 '''
@@ -152,6 +161,19 @@ esac
         self.assertIn("lock", actions[actions.index("unlock") + 1:])
         self.assertNotIn("sync", actions)
         self.assertEqual(self.agent_state.read_text(), "locked")
+
+    def test_lock_during_copy_cancels_it_before_the_clipboard(self):
+        self.agent_state.write_text("unlocked")
+        self.start()
+        self.wait_for(lambda s: s.get("screen") == "unlocked" and s.get("vault") == "unlocked")
+        self.call("copy")
+        self.wait_for(lambda s: s.get("busy") is True)
+        self.probe_state.write_text("locked")
+        self.wait_for(lambda s: s.get("screen") == "locked" and s.get("vault") == "locked"
+                      and s.get("busy") is False and s.get("pending") is False)
+        actions = self.agent_log.read_text().splitlines()
+        self.assertIn("lock", actions[actions.index("copy") + 1:])
+        self.assertNotIn("clipboard", actions)
 
     def test_probe_timeout_fails_closed_and_recovers(self):
         self.start()
